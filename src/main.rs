@@ -1,10 +1,12 @@
 use anyhow::Result;
+use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::{
     env::{self, var},
     fs::{self, ReadDir},
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::{fs::MetadataExt, net::UnixStream},
+    path::{Path, PathBuf},
     thread,
     time::Duration,
 };
@@ -131,6 +133,46 @@ fn get_steam_app_id_from_environ(environ: &[u8]) -> Option<String> {
         .map(|app_id| String::from_utf8_lossy(app_id).into_owned())
 }
 
+/// Returns the value of a `"key"    "value"` VDF line, or None if the line has a different key.
+fn vdf_value(line: &str, key: &str) -> Option<String> {
+    let value = line
+        .trim()
+        .strip_prefix('"')?
+        .strip_prefix(key)?
+        .strip_prefix('"')?
+        .trim_start()
+        .strip_prefix('"')?
+        .strip_suffix('"')?;
+    Some(value.to_string())
+}
+
+/// All Steam library roots listed in libraryfolders.vdf.
+fn library_paths(steam_root: &Path) -> Result<Vec<PathBuf>> {
+    let vdf = fs::read_to_string(steam_root.join("steamapps/libraryfolders.vdf"))?;
+    Ok(vdf
+        .lines()
+        .filter_map(|line| vdf_value(line, "path"))
+        .map(PathBuf::from)
+        .collect())
+}
+
+/// Looks up the game name from the appmanifest in whichever library has the app installed.
+fn get_game_name(app_id: &str) -> Result<Option<String>> {
+    let steam_root = PathBuf::from(env::var("HOME")?).join(".local/share/Steam");
+
+    for library in library_paths(&steam_root)? {
+        let manifest = library.join(format!("steamapps/appmanifest_{app_id}.acf"));
+        let contents = match fs::read_to_string(&manifest) {
+            Ok(contents) => contents,
+            // not installed in this library, try the next one
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        return Ok(contents.lines().find_map(|line| vdf_value(line, "name")));
+    }
+    Ok(None)
+}
+
 fn main() -> Result<()> {
     // Discord RPC resolves the IPC prefix in this order:
     // https://docs.discord.com/developers/topics/rpc
@@ -177,7 +219,7 @@ fn main() -> Result<()> {
 
     // Ready Or Not and Persona 4 Golden as mocked examples
     let _mock_ids = ["1144200", "1113000"];
-
+    let _client = reqwest::blocking::Client::new();
     loop {
         // Read the current state of the proc folder
         let mut proc = fs::read_dir("/proc")?;
@@ -191,7 +233,8 @@ fn main() -> Result<()> {
 
             // TODO: deal with unwrap
             let app_id = get_steam_app_id_from_environ(&environ).unwrap();
-            println!("{:?}", app_id)
+            let game_name = get_game_name(&app_id)?.unwrap();
+            println!("{:?}", game_name);
         } else {
             println!("No running game found")
         }
