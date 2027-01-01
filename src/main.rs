@@ -11,6 +11,9 @@ use std::{
     time::Duration,
 };
 
+mod vdf;
+use vdf::parse_vdf;
+
 const CLIENT_ID: &str = "1507631752045133894";
 
 #[derive(Serialize, Deserialize)]
@@ -133,25 +136,18 @@ fn get_steam_app_id_from_environ(environ: &[u8]) -> Option<String> {
         .map(|app_id| String::from_utf8_lossy(app_id).into_owned())
 }
 
-/// Returns the value of a `"key"    "value"` VDF line, or None if the line has a different key.
-fn vdf_value(line: &str, key: &str) -> Option<String> {
-    let value = line
-        .trim()
-        .strip_prefix('"')?
-        .strip_prefix(key)?
-        .strip_prefix('"')?
-        .trim_start()
-        .strip_prefix('"')?
-        .strip_suffix('"')?;
-    Some(value.to_string())
-}
-
 /// All Steam library roots listed in libraryfolders.vdf.
 fn library_paths(steam_root: &Path) -> Result<Vec<PathBuf>> {
-    let vdf = fs::read_to_string(steam_root.join("steamapps/libraryfolders.vdf"))?;
-    Ok(vdf
-        .lines()
-        .filter_map(|line| vdf_value(line, "path"))
+    let contents = fs::read_to_string(steam_root.join("steamapps/libraryfolders.vdf"))?;
+    let tree = parse_vdf(&contents)?;
+    let folders = tree
+        .get("libraryfolders")
+        .ok_or_else(|| anyhow::anyhow!("libraryfolders.vdf has no libraryfolders block"))?;
+    Ok(folders
+        .as_map()
+        .ok_or_else(|| anyhow::anyhow!("libraryfolders block is not a map"))?
+        .values()
+        .filter_map(|entry| entry.get("path").and_then(|path| path.as_str()))
         .map(PathBuf::from)
         .collect())
 }
@@ -168,7 +164,12 @@ fn get_game_name(app_id: &str) -> Result<Option<String>> {
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         };
-        return Ok(contents.lines().find_map(|line| vdf_value(line, "name")));
+        let tree = parse_vdf(&contents)?;
+        return Ok(tree
+            .get("AppState")
+            .and_then(|state| state.get("name"))
+            .and_then(|name| name.as_str())
+            .map(String::from));
     }
     Ok(None)
 }
@@ -243,3 +244,4 @@ fn main() -> Result<()> {
     }
     // Ok(())
 }
+
