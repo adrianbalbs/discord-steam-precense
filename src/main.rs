@@ -239,7 +239,7 @@ fn main() -> Result<()> {
             println!("No running game found")
         }
 
-        thread::sleep(Duration::from_secs(30));
+        thread::sleep(Duration::from_secs(15));
     }
     // Ok(())
 }
